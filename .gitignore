@@ -1,0 +1,9 @@
+.venv/
+.perfil/
+saida/
+__pycache__/
+*.bak*
+*.pyc
+gravacao_*.py
+agrupadores.txt
+ferramentas/
