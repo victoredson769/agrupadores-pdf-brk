@@ -30,7 +30,9 @@ Sem numeros na linha de comando, le `agrupadores.txt` (crie o arquivo: um numero
 ## Primeiro uso
 
 - O login no Sankhya e manual (usuario + 2FA) no Chrome aberto pelo script; ele guarda a sessao em `.perfil/` (local, nao vai para o GitHub). Faca login uma vez em cada computador.
-- Ajuste `IMPRESSORA` no topo de `imprimir_etiquetas.py` (ou use `--impressora`) para o nome exato da impressora daquele computador.
+- Impressora: copie `config.exemplo.json` para `config.local.json` e coloque o nome exato da impressora daquele computador (o arquivo fica so local, nao vai para o GitHub). Alternativas: `--impressora "Nome"` ou a variavel de ambiente `AGRUPADORES_IMPRESSORA`. Sem nada configurado, o script usa a unica impressora Honeywell/PC42 encontrada; se houver mais de uma (ou nenhuma), ele para e lista as impressoras do computador.
+- Se o Sankhya travar ao gerar um PDF (popup/clique expirou), o script tenta ate 3 vezes, recarregando a pagina entre as tentativas.
+- Sem terminal (rodado por bot/automacao), o script segue sozinho se o perfil `.perfil/` ja estiver logado no Sankhya.
 - Saida em `saida/AAAA-MM-DD/`. Nunca sobrescreve PDF e nao reimprime agrupador ja registrado em `impressas.csv`.
 
 ## Seguranca

@@ -24,6 +24,7 @@ se nao estiver, o script tenta abrir pela busca Pesquisar.
 """
 import argparse
 import csv
+import json
 import os
 import re
 import shutil
@@ -39,7 +40,10 @@ DIA = date.today().isoformat()
 PASTA = RAIZ / "saida" / DIA / "etiquetas"
 LOG_IMPRESSAS = PASTA / "impressas.csv"
 
-IMPRESSORA = "Honeywell PC42E-T (203 dpi) - DP"   # nome exato da impressora no Windows
+# Nome da impressora (exato, como no Windows). Ordem: --impressora > variavel de ambiente
+# AGRUPADORES_IMPRESSORA > config.local.json ({"impressora": "..."}, nao vai para o GitHub;
+# veja config.exemplo.json) > a unica impressora Honeywell/PC42 instalada no computador.
+ARQ_CONFIG = RAIZ / "config.local.json"
 # Parametros do SumatraPDF (-print-settings). "fit" ajusta a pagina ao rotulo; troque por
 # "noscale" se a etiqueta sair reduzida. Veja: SumatraPDF -help
 SUMATRA_SETTINGS = "fit"
@@ -68,8 +72,46 @@ def ler_args() -> argparse.Namespace:
     ap.add_argument("agrupadores", nargs="*", help="numeros dos agrupadores (senao le agrupadores.txt)")
     ap.add_argument("--simular", "--so-pdf", dest="simular", action="store_true",
                     help="gera o PDF mas NAO imprime (nem registra em impressas.csv)")
-    ap.add_argument("--impressora", default=IMPRESSORA, help=f"padrao: {IMPRESSORA}")
-    return ap.parse_args()
+    ap.add_argument("--impressora", default=None,
+                    help="nome exato da impressora (padrao: config.local.json ou deteccao automatica)")
+    args = ap.parse_args()
+    args.impressora = resolver_impressora(args.impressora, args.simular)
+    return args
+
+
+def _impressoras_windows() -> list[str]:
+    try:
+        r = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             "(Get-Printer | Select-Object -ExpandProperty Name) -join \"`n\""],
+            capture_output=True, text=True, timeout=30)
+        return [l.strip() for l in r.stdout.splitlines() if l.strip()]
+    except Exception:
+        return []
+
+
+def resolver_impressora(arg: str | None, simular: bool) -> str:
+    """Define a impressora: argumento, variavel de ambiente, config.local.json ou deteccao."""
+    if arg:
+        return arg
+    if os.environ.get("AGRUPADORES_IMPRESSORA"):
+        return os.environ["AGRUPADORES_IMPRESSORA"]
+    if ARQ_CONFIG.exists():
+        try:
+            nome = json.loads(ARQ_CONFIG.read_text(encoding="utf-8-sig")).get("impressora", "")
+        except Exception as e:
+            sys.exit(f"ERRO: {ARQ_CONFIG.name} invalido ({e})")
+        if nome:
+            return nome
+    todas = _impressoras_windows()
+    candidatas = [n for n in todas if re.search(r"honeywell|pc42", n, re.I)]
+    if len(candidatas) == 1:
+        return candidatas[0]
+    if simular:
+        return "(impressora nao configurada)"
+    sys.exit("ERRO: impressora nao configurada. Crie config.local.json com "
+             '{"impressora": "NOME EXATO"} (copie de config.exemplo.json) ou use --impressora.\n'
+             "Impressoras neste computador:\n  " + "\n  ".join(todas or ["(nao consegui listar)"]))
 
 
 def ler_agrupadores(args: argparse.Namespace) -> list[str]:
@@ -143,14 +185,8 @@ def montar_comando(pdf: Path, impressora: str) -> tuple[list[str], str]:
 
 
 def impressora_existe(nome: str) -> bool:
-    try:
-        r = subprocess.run(
-            ["powershell", "-NoProfile", "-Command",
-             "(Get-Printer | Select-Object -ExpandProperty Name) -join \"`n\""],
-            capture_output=True, text=True, timeout=30)
-        return nome in r.stdout.splitlines()
-    except Exception:
-        return True      # nao conseguiu checar: deixa o comando de impressao dizer
+    todas = _impressoras_windows()
+    return nome in todas if todas else True   # nao conseguiu listar: deixa o comando dizer
 
 
 def imprimir(pdf: Path, impressora: str, ao_disparar=None) -> str:
@@ -310,12 +346,13 @@ def _limpar(page) -> None:
 
 
 def _tentar(fn, descricao: str, tentativas: int = 2, antes=None) -> str | None:
-    """Roda fn ate `tentativas` vezes. Devolve None se OK ou a mensagem do erro."""
+    """Roda fn ate `tentativas` vezes. Devolve None se OK ou a mensagem do erro.
+    `antes(n)` roda antes de cada tentativa (n = 1, 2, ...)."""
     erro = None
     for n in range(1, tentativas + 1):
         try:
             if antes:
-                antes()
+                antes(n)
             fn()
             return None
         except Exception as e:
@@ -379,10 +416,15 @@ def main() -> None:
             print(f"--- Agrupador {ag} ({i}/{len(agrupadores)}) ---")
             pdf = PASTA / f"agrupador_{ag}.pdf"
             if not pdf.exists():
-                def antes():
+                def antes(n: int) -> None:
                     _limpar(page)
                     page.bring_to_front()
-                erro = _tentar(lambda: gerar_pdf(page, ag, pdf), f"[{ag}] gerar PDF", antes=antes)
+                    if n > 1:      # Sankhya travou (popup/clique expirou): espera, recarrega
+                        page.wait_for_timeout(3000 * n)
+                        page.goto(URL_SANKHYA)
+                        page.wait_for_timeout(8000)
+                erro = _tentar(lambda: gerar_pdf(page, ag, pdf), f"[{ag}] gerar PDF",
+                               tentativas=3, antes=antes)
                 if erro:
                     resultado[ag] = f"FALHOU (PDF): {erro}"
                     print(f"[{ag}] FALHOU - {erro}")
@@ -392,7 +434,7 @@ def main() -> None:
                 print(f"[{ag}] PDF ja existe (nao sobrescreve), falta imprimir")
 
             if args.simular:
-                cmd, metodo = montar_comando(pdf, args.impressora) if _tem_impressao() else (["(sem programa de impressao)"], "-")
+                cmd, metodo = montar_comando(pdf, args.impressora) if _tem_impressao(args.impressora) else (["(sem programa de impressao)"], "-")
                 print(f"[{ag}] SIMULAR: nao imprimiu. Comando seria ({metodo}): {subprocess.list2cmdline(cmd)}")
                 resultado[ag] = "PDF OK (simulado, nao impresso)"
                 continue
@@ -430,9 +472,9 @@ def main() -> None:
         sys.exit(1)
 
 
-def _tem_impressao() -> bool:
+def _tem_impressao(impressora: str) -> bool:
     try:
-        montar_comando(PASTA / "x.pdf", IMPRESSORA)
+        montar_comando(PASTA / "x.pdf", impressora)
         return True
     except RuntimeError:
         return False

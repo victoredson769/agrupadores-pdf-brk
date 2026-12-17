@@ -7,3 +7,4 @@ __pycache__/
 gravacao_*.py
 agrupadores.txt
 ferramentas/
+config.local.json
